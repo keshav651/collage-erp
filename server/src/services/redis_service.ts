@@ -1,21 +1,15 @@
-import { Redis } from "ioredis";
+import { Redis } from "@upstash/redis";
 
-if (!process.env.REDIS_URL) {
-  throw new Error("REDIS_URL is not defined");
-}
+export const redis = Redis.fromEnv();
 
-const redis = new Redis(process.env.REDIS_URL);
+export const checkRedisConnection = async () => {
+  try {
+    const response = await redis.ping();
 
-redis.on("connect", () => {
-  console.log("Redis connected");
-});
-
-redis.on("ready", () => {
-  console.log("Redis ready");
-});
-
-redis.on("error", (error: Error) => {
-  console.error("Redis error:", error);
-});
-
-export default redis;
+    console.log("Redis response:", response);
+    console.log("Redis is connected successfully");
+  } catch (error) {
+    console.error("Redis connection failed:", error);
+    throw error;
+  }
+};
