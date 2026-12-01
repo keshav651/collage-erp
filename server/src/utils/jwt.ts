@@ -21,7 +21,7 @@ export function signAuthToken(
   payload: AuthTokenPayload
 ): string {
   return jwt.sign(payload, jwtSecret, {
-    expiresIn: "4h",
+    expiresIn: "2h",
     issuer: "college-erp",
     audience: "college-erp-client",
   });
