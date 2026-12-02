@@ -2,8 +2,18 @@
 import prisma from "../../config/prisma.js";
 import bcrypt from "bcryptjs";
 import { randomInt } from "node:crypto";
-import { deleteCache } from "../../services/cache.service.js";
+
+import {
+  deleteCache,
+  deleteCacheByPrefix,
+} from "../../services/cache.service.js";
+
 import { CACHE_KEYS } from "../../utils/cache-keys.js";
+
+
+// ======================================================
+// GENERATE TEMPORARY PASSWORD
+// ======================================================
 
 // Generate a readable temporary password.
 // Example: Deepak@583214
@@ -17,7 +27,11 @@ const generateTemporaryPassword = (name: string): string => {
   return `${firstName}@${randomNumber}`;
 };
 
-// Get all pending teachers
+
+// ======================================================
+// GET PENDING TEACHERS
+// ======================================================
+
 export const getPendingTeachers = async () => {
   return prisma.user.findMany({
     where: {
@@ -37,6 +51,11 @@ export const getPendingTeachers = async () => {
   });
 };
 
+
+// ======================================================
+// APPROVE TEACHER
+// ======================================================
+
 // Approve a pending teacher, assign a branch,
 // generate a temporary password, and activate the account.
 export const approveTeacher = async (
@@ -48,180 +67,188 @@ export const approveTeacher = async (
     academicYear: string;
   }
 ) => {
-  const result = await prisma.$transaction(async (tx) => {
-    // 1. Find the pending teacher
-    const teacher = await tx.user.findFirst({
-      where: {
-        id: userId,
-        role: "TEACHER",
-        status: "PENDING",
-      },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-      },
-    });
-
-    if (!teacher) {
-      throw new Error("PENDING_TEACHER_NOT_FOUND");
-    }
-
-    // 2. Validate the selected branch
-    const branch = await tx.branch.findUnique({
-      where: {
-        id: data.branchId,
-      },
-      select: {
-        id: true,
-        codePrefix: true,
-      },
-    });
-
-    if (!branch) {
-      throw new Error("BRANCH_NOT_FOUND");
-    }
-
-    // 3. Validate the semester
-    const semester = await tx.semester.findUnique({
-      where: {
-        id: data.semesterId,
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    if (!semester) {
-      throw new Error("SEMESTER_NOT_FOUND");
-    }
-
-    // 4. Validate all selected subjects
-    // A subject must belong to the selected semester
-    // and either the selected branch or be a common subject.
-    const subjects = await tx.subject.findMany({
-      where: {
-        id: {
-          in: data.subjectIds,
+  const result = await prisma.$transaction(
+    async (tx) => {
+      // 1. Find the pending teacher
+      const teacher = await tx.user.findFirst({
+        where: {
+          id: userId,
+          role: "TEACHER",
+          status: "PENDING",
         },
-        semesterId: data.semesterId,
-        OR: [
-          {
-            branchId: data.branchId,
-          },
-          {
-            branchId: null,
-          },
-        ],
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    if (
-      subjects.length !== data.subjectIds.length
-    ) {
-      throw new Error("SUBJECTS_INVALID");
-    }
-
-    // 5. Generate a temporary password
-    const temporaryPassword = generateTemporaryPassword(
-      teacher.name
-    );
-
-    const passwordHash = await bcrypt.hash(
-      temporaryPassword,
-      12
-    );
-
-    // 6. Increment the branch's teacher counter
-    const updatedBranch = await tx.branch.update({
-      where: {
-        id: branch.id,
-      },
-      data: {
-        nextTeacherNumber: {
-          increment: 1,
+        select: {
+          id: true,
+          name: true,
+          email: true,
         },
-      },
-      select: {
-        nextTeacherNumber: true,
-        codePrefix: true,
-      },
-    });
+      });
 
-    // 7. Generate the teacher code
-    const teacherCode =
-      `${updatedBranch.codePrefix}-TCH-` +
-      String(updatedBranch.nextTeacherNumber).padStart(
-        3,
-        "0"
+      if (!teacher) {
+        throw new Error("PENDING_TEACHER_NOT_FOUND");
+      }
+
+      // 2. Validate the selected branch
+      const branch = await tx.branch.findUnique({
+        where: {
+          id: data.branchId,
+        },
+        select: {
+          id: true,
+          codePrefix: true,
+        },
+      });
+
+      if (!branch) {
+        throw new Error("BRANCH_NOT_FOUND");
+      }
+
+      // 3. Validate the semester
+      const semester = await tx.semester.findUnique({
+        where: {
+          id: data.semesterId,
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      if (!semester) {
+        throw new Error("SEMESTER_NOT_FOUND");
+      }
+
+      // 4. Validate all selected subjects
+      // A subject must belong to the selected semester
+      // and either the selected branch or be a common subject.
+      const subjects = await tx.subject.findMany({
+        where: {
+          id: {
+            in: data.subjectIds,
+          },
+          semesterId: data.semesterId,
+          OR: [
+            {
+              branchId: data.branchId,
+            },
+            {
+              branchId: null,
+            },
+          ],
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      if (
+        subjects.length !== data.subjectIds.length
+      ) {
+        throw new Error("SUBJECTS_INVALID");
+      }
+
+      // 5. Generate a temporary password
+      const temporaryPassword = generateTemporaryPassword(
+        teacher.name
       );
 
-    // 8. Create the teacher profile
-    const profile = await tx.teacherProfile.create({
-      data: {
-        userId: teacher.id,
-        branchId: branch.id,
-        teacherCode,
-        name: teacher.name,
-      },
-      select: {
-        id: true,
-        userId: true,
-        teacherCode: true,
-        name: true,
-        branchId: true,
-      },
-    });
+      const passwordHash = await bcrypt.hash(
+        temporaryPassword,
+        12
+      );
 
-    // 9. Save subject assignments
-    await tx.teacherSubjectAssignment.createMany({
-      data: subjects.map((subject) => ({
-        teacherId: profile.id,
-        subjectId: subject.id,
+      // 6. Increment the branch's teacher counter
+      const updatedBranch = await tx.branch.update({
+        where: {
+          id: branch.id,
+        },
+        data: {
+          nextTeacherNumber: {
+            increment: 1,
+          },
+        },
+        select: {
+          nextTeacherNumber: true,
+          codePrefix: true,
+        },
+      });
+
+      // 7. Generate the teacher code
+      const teacherCode =
+        `${updatedBranch.codePrefix}-TCH-` +
+        String(updatedBranch.nextTeacherNumber).padStart(
+          3,
+          "0"
+        );
+
+      // 8. Create the teacher profile
+      const profile = await tx.teacherProfile.create({
+        data: {
+          userId: teacher.id,
+          branchId: branch.id,
+          teacherCode,
+          name: teacher.name,
+        },
+        select: {
+          id: true,
+          userId: true,
+          teacherCode: true,
+          name: true,
+          branchId: true,
+        },
+      });
+
+      // 9. Save subject assignments
+      await tx.teacherSubjectAssignment.createMany({
+        data: subjects.map((subject) => ({
+          teacherId: profile.id,
+          subjectId: subject.id,
+          academicYear: data.academicYear,
+          active: true,
+        })),
+      });
+
+      // 10. Activate the account
+      await tx.user.update({
+        where: {
+          id: teacher.id,
+        },
+        data: {
+          status: "ACTIVE",
+          passwordHash,
+        },
+      });
+
+      // 11. Return teacher details and temporary password
+      return {
+        ...profile,
+        email: teacher.email,
+        temporaryPassword,
+        semesterId: data.semesterId,
+        subjectIds: subjects.map((subject) => subject.id),
         academicYear: data.academicYear,
-        active: true,
-      })),
-    });
-
-    // 10. Activate the account
-    await tx.user.update({
-      where: {
-        id: teacher.id,
-      },
-      data: {
-        status: "ACTIVE",
-        passwordHash,
-      },
-    });
-
-    // 11. Return the teacher details and temporary password
-    return {
-      ...profile,
-      email: teacher.email,
-      temporaryPassword,
-      semesterId: data.semesterId,
-      subjectIds: subjects.map((subject) => subject.id),
-      academicYear: data.academicYear,
-    };
-  },
+      };
+    },
     {
       maxWait: 10000,
       timeout: 20000,
     }
   );
-  await deleteCache(CACHE_KEYS.BRANCHES.ALL);
+
+  // REDIS: Invalidate related caches after successful transaction.
+  // Branch counter and subject assignments have changed.
+  await Promise.all([
+    deleteCache(CACHE_KEYS.BRANCHES.ALL),
+    deleteCacheByPrefix(CACHE_KEYS.SUBJECTS.PREFIX),
+  ]);
 
   return result;
 };
 
-// Get all active teachers
 
-// Get all teachers, including active and inactive
+// ======================================================
+// GET ALL TEACHERS
+// ======================================================
 
-// Get all teachers, including active and inactive
+// Get all teachers, including active and inactive.
 export const getAllTeachers = async () => {
   return prisma.teacherProfile.findMany({
     where: {
@@ -254,7 +281,7 @@ export const getAllTeachers = async () => {
         },
       },
 
-      // Fetch the teacher's currently active subject assignments
+      // Fetch the teacher's currently active subject assignments.
       assignments: {
         where: {
           active: true,
@@ -294,11 +321,13 @@ export const getAllTeachers = async () => {
 };
 
 
+// ======================================================
+// DEACTIVATE TEACHER
+// ======================================================
 
-
-
-
-export const deactivateTeacher = async (userId: string) => {
+export const deactivateTeacher = async (
+  userId: string
+) => {
   const teacher = await prisma.user.findFirst({
     where: {
       id: userId,
@@ -340,7 +369,9 @@ export const deactivateTeacher = async (userId: string) => {
 };
 
 
-
+// ======================================================
+// TEACHER UPDATE TYPES
+// ======================================================
 
 type SemesterAssignmentInput = {
   semesterId: string;
@@ -361,6 +392,11 @@ type UpdateTeacherInput = {
   // New multiple-semester support
   semesterAssignments?: SemesterAssignmentInput[];
 };
+
+
+// ======================================================
+// UPDATE TEACHER
+// ======================================================
 
 export const updateTeacher = async (
   userId: string,
@@ -386,7 +422,9 @@ export const updateTeacher = async (
       !data.semesterId.trim() ||
       !Array.isArray(data.subjectIds) ||
       !data.subjectIds.every(
-        (id) => typeof id === "string" && id.trim().length > 0
+        (id) =>
+          typeof id === "string" &&
+          id.trim().length > 0
       ) ||
       typeof data.academicYear !== "string" ||
       !data.academicYear.trim()
@@ -395,7 +433,8 @@ export const updateTeacher = async (
     }
 
     if (
-      new Set(data.subjectIds).size !== data.subjectIds.length
+      new Set(data.subjectIds).size !==
+      data.subjectIds.length
     ) {
       throw new Error("DUPLICATE_SUBJECT_IDS");
     }
@@ -427,7 +466,9 @@ export const updateTeacher = async (
       if (
         !Array.isArray(assignment.subjectIds) ||
         !assignment.subjectIds.every(
-          (id) => typeof id === "string" && id.trim().length > 0
+          (id) =>
+            typeof id === "string" &&
+            id.trim().length > 0
         )
       ) {
         throw new Error("INVALID_ASSIGNMENT_DATA");
@@ -442,7 +483,8 @@ export const updateTeacher = async (
     }
   }
 
-  return prisma.$transaction(
+  // REDIS: Await transaction completion before invalidating cache.
+  const result = await prisma.$transaction(
     async (tx) => {
       // 1. Find teacher
       const existingTeacher = await tx.user.findFirst({
@@ -468,8 +510,11 @@ export const updateTeacher = async (
         throw new Error("TEACHER_NOT_FOUND");
       }
 
-      const teacherProfile = existingTeacher.teacherProfile;
-      const finalBranchId = data.branchId ?? teacherProfile.branchId;
+      const teacherProfile =
+        existingTeacher.teacherProfile;
+
+      const finalBranchId =
+        data.branchId ?? teacherProfile.branchId;
 
       // 2. Validate branch
       const branch = await tx.branch.findUnique({
@@ -540,17 +585,19 @@ export const updateTeacher = async (
           ? data.semesterAssignments!
           : hasLegacyAssignmentFields
             ? [
-              {
-                semesterId: data.semesterId!,
-                subjectIds: data.subjectIds!,
-              },
-            ]
+                {
+                  semesterId: data.semesterId!,
+                  subjectIds: data.subjectIds!,
+                },
+              ]
             : [];
 
       // 6. Validate and synchronize each explicitly supplied semester.
       // Semesters absent from the request remain unchanged.
       for (const assignment of assignmentsToUpdate) {
-        const semesterId = assignment.semesterId.trim();
+        const semesterId =
+          assignment.semesterId.trim();
+
         const subjectIds = assignment.subjectIds.map(
           (id) => id.trim()
         );
@@ -569,27 +616,28 @@ export const updateTeacher = async (
           throw new Error("SEMESTER_NOT_FOUND");
         }
 
-        // Validate subjects against the selected branch and semester.
+        // Validate subjects against selected branch and semester.
         if (subjectIds.length > 0) {
           const subjectWhere = {
             id: {
               in: subjectIds,
             },
             semesterId: semester.id,
+
             ...(semester.number > 2
               ? {
-                branchId: finalBranchId,
-              }
+                  branchId: finalBranchId,
+                }
               : {
-                OR: [
-                  {
-                    branchId: finalBranchId,
-                  },
-                  {
-                    branchId: null,
-                  },
-                ],
-              }),
+                  OR: [
+                    {
+                      branchId: finalBranchId,
+                    },
+                    {
+                      branchId: null,
+                    },
+                  ],
+                }),
           };
 
           const validSubjects = await tx.subject.findMany({
@@ -599,7 +647,9 @@ export const updateTeacher = async (
             },
           });
 
-          if (validSubjects.length !== subjectIds.length) {
+          if (
+            validSubjects.length !== subjectIds.length
+          ) {
             throw new Error("SUBJECTS_INVALID");
           }
         }
@@ -614,12 +664,13 @@ export const updateTeacher = async (
               semesterId: semester.id,
             },
             active: true,
+
             ...(subjectIds.length > 0
               ? {
-                subjectId: {
-                  notIn: subjectIds,
-                },
-              }
+                  subjectId: {
+                    notIn: subjectIds,
+                  },
+                }
               : {}),
           },
           data: {
@@ -713,11 +764,31 @@ export const updateTeacher = async (
       timeout: 20000,
     }
   );
+
+  // REDIS: Invalidate subjects cache only when related data
+  // may have changed.
+  if (
+    data.name !== undefined ||
+    data.branchId !== undefined ||
+    hasLegacyAssignmentFields ||
+    hasMultipleSemesterAssignments
+  ) {
+    await deleteCacheByPrefix(
+      CACHE_KEYS.SUBJECTS.PREFIX
+    );
+  }
+
+  return result;
 };
 
 
+// ======================================================
+// GET TEACHER BY ID
+// ======================================================
 
-export const getTeacherById = async (userId: string) => {
+export const getTeacherById = async (
+  userId: string
+) => {
   const teacher = await prisma.user.findFirst({
     where: {
       id: userId,
@@ -732,12 +803,14 @@ export const getTeacherById = async (userId: string) => {
       email: true,
       role: true,
       status: true,
+
       teacherProfile: {
         select: {
           teacherCode: true,
           name: true,
           phone: true,
           branchId: true,
+
           branch: {
             select: {
               id: true,
@@ -755,5 +828,3 @@ export const getTeacherById = async (userId: string) => {
 
   return teacher;
 };
-
-

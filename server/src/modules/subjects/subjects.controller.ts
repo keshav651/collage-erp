@@ -2,6 +2,18 @@
 import type { Request, Response } from "express";
 import prisma from "../../config/prisma.js";
 
+import {
+  getOrSetCache,
+  deleteCacheByPrefix,
+} from "../../services/cache.service.js";
+
+import { CACHE_KEYS } from "../../utils/cache-keys.js";
+import { CACHE_TTL } from "../../config/cache.config.js";
+
+
+// ======================================================
+// GET SUBJECTS
+// ======================================================
 
 export const getSubjects = async (
   req: Request,
@@ -53,32 +65,46 @@ export const getSubjects = async (
       }
     }
 
-    const subjects = await prisma.subject.findMany({
-      where: {
-        ...(semesterId ? { semesterId } : {}),
-        ...(branchId
-          ? {
-              OR: [
-                { branchId },
-                { branchId: null },
-              ],
-            }
-          : {}),
-      },
-      include: {
-        branch: true,
-        semester: true,
-        assignments: {
-          where: { active: true },
-          include: {
-            teacher: true,
+    // Generate dynamic cache key based on filters
+    const cacheKey = CACHE_KEYS.SUBJECTS.LIST(
+      branchId || undefined,
+      semesterId || undefined,
+    );
+
+    // Fetch subjects from Redis or PostgreSQL
+    const subjects = await getOrSetCache(
+      cacheKey,
+
+      () =>
+        prisma.subject.findMany({
+          where: {
+            ...(semesterId ? { semesterId } : {}),
+            ...(branchId
+              ? {
+                  OR: [
+                    { branchId },
+                    { branchId: null },
+                  ],
+                }
+              : {}),
           },
-        },
-      },
-      orderBy: {
-        name: "asc",
-      },
-    });
+          include: {
+            branch: true,
+            semester: true,
+            assignments: {
+              where: { active: true },
+              include: {
+                teacher: true,
+              },
+            },
+          },
+          orderBy: {
+            name: "asc",
+          },
+        }),
+
+      CACHE_TTL.SUBJECTS,
+    );
 
     return res.status(200).json({
       message: "Subjects fetched successfully",
@@ -94,6 +120,10 @@ export const getSubjects = async (
   }
 };
 
+
+// ======================================================
+// CREATE SUBJECT
+// ======================================================
 
 export const createSubject = async (
   req: Request,
@@ -139,12 +169,16 @@ export const createSubject = async (
       });
     }
 
-    const isFirstYear = semester.number === 1 || semester.number === 2;
-    const isCommonSubject = branchId === undefined || branchId === null;
+    const isFirstYear =
+      semester.number === 1 || semester.number === 2;
+
+    const isCommonSubject =
+      branchId === undefined || branchId === null;
 
     if (!isFirstYear && isCommonSubject) {
       return res.status(400).json({
-        message: "Branch-specific subjects are required after Semester 2",
+        message:
+          "Branch-specific subjects are required after Semester 2",
       });
     }
 
@@ -183,6 +217,11 @@ export const createSubject = async (
       },
     });
 
+    // REDIS: Invalidate subject caches after creation
+    await deleteCacheByPrefix(
+      CACHE_KEYS.SUBJECTS.PREFIX,
+    );
+
     return res.status(201).json({
       message: "Subject created successfully",
       data: subject,
@@ -197,7 +236,9 @@ export const createSubject = async (
 };
 
 
-
+// ======================================================
+// UPDATE SUBJECT
+// ======================================================
 
 export const updateSubject = async (
   req: Request,
@@ -212,6 +253,7 @@ export const updateSubject = async (
         message: "Invalid subject ID",
       });
     }
+
     const existing = await prisma.subject.findUnique({
       where: { id },
     });
@@ -260,9 +302,13 @@ export const updateSubject = async (
       });
     }
 
-    const finalSemesterId = semesterId ?? existing.semesterId;
+    const finalSemesterId =
+      semesterId ?? existing.semesterId;
+
     const finalBranchId =
-      branchId !== undefined ? branchId : existing.branchId;
+      branchId !== undefined
+        ? branchId
+        : existing.branchId;
 
     const semester = await prisma.semester.findUnique({
       where: { id: finalSemesterId },
@@ -318,16 +364,32 @@ export const updateSubject = async (
     const subject = await prisma.subject.update({
       where: { id },
       data: {
-        ...(name !== undefined ? { name: name.trim() } : {}),
-        ...(code !== undefined ? { code: normalizedCode } : {}),
-        ...(semesterId !== undefined ? { semesterId } : {}),
-        ...(branchId !== undefined ? { branchId } : {}),
+        ...(name !== undefined
+          ? { name: name.trim() }
+          : {}),
+
+        ...(code !== undefined
+          ? { code: normalizedCode }
+          : {}),
+
+        ...(semesterId !== undefined
+          ? { semesterId }
+          : {}),
+
+        ...(branchId !== undefined
+          ? { branchId }
+          : {}),
       },
       include: {
         branch: true,
         semester: true,
       },
     });
+
+    // REDIS: Invalidate subject caches after update
+    await deleteCacheByPrefix(
+      CACHE_KEYS.SUBJECTS.PREFIX,
+    );
 
     return res.status(200).json({
       message: "Subject updated successfully",
@@ -341,6 +403,11 @@ export const updateSubject = async (
     });
   }
 };
+
+
+// ======================================================
+// DELETE SUBJECT
+// ======================================================
 
 export const deleteSubject = async (
   req: Request,
@@ -375,12 +442,15 @@ export const deleteSubject = async (
       prisma.teacherSubjectAssignment.count({
         where: { subjectId: id },
       }),
+
       prisma.attendanceSession.count({
         where: { subjectId: id },
       }),
+
       prisma.marksAssessment.count({
         where: { subjectId: id },
       }),
+
       prisma.unitTest.count({
         where: { subjectId: id },
       }),
@@ -395,6 +465,7 @@ export const deleteSubject = async (
       return res.status(409).json({
         message:
           "Subject cannot be deleted because academic records are linked to it. Deactivate it instead.",
+
         linkedRecords: {
           teacherAssignments: assignmentCount,
           attendanceSessions: attendanceCount,
@@ -407,6 +478,11 @@ export const deleteSubject = async (
     await prisma.subject.delete({
       where: { id },
     });
+
+    // REDIS: Invalidate subject caches after deletion
+    await deleteCacheByPrefix(
+      CACHE_KEYS.SUBJECTS.PREFIX,
+    );
 
     return res.status(200).json({
       message: "Subject deleted successfully",

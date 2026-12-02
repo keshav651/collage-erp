@@ -7,4 +7,11 @@ export const CACHE_KEYS = {
   SEMESTERS: {
     ALL: "erp:cache:semesters:all",
   },
+
+  SUBJECTS: {
+    PREFIX: "erp:cache:subjects:",
+
+    LIST: (branchId?: string, semesterId?: string) =>
+      `erp:cache:subjects:${branchId ?? "all"}:${semesterId ?? "all"}`,
+  },
 } as const;

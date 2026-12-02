@@ -66,3 +66,34 @@ export const getOrSetCache = async <T>(
 
   return freshData;
 };
+
+
+export const deleteCacheByPrefix = async (
+  prefix: string
+): Promise<void> => {
+  try {
+    if (!prefix.startsWith("erp:cache:")) {
+      throw new Error("Invalid cache prefix");
+    }
+
+    let cursor = "0";
+    let deletedCount = 0;
+
+    do {
+      const [nextCursor, keys] = await redis.scan(cursor, {
+        match: `${prefix}*`,
+        count: 100,
+      });
+
+      cursor = String(nextCursor);
+
+      if (keys.length > 0) {
+        deletedCount += await redis.del(...keys);
+      }
+    } while (cursor !== "0");
+
+    console.log("CACHE INVALIDATED:", prefix, deletedCount);
+  } catch (error) {
+    console.error("Cache prefix DELETE error:", prefix, error);
+  }
+};
