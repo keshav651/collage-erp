@@ -3,6 +3,9 @@ import type { Request, Response, NextFunction } from "express";
 import { OAuth2Client } from "google-auth-library";
 import prisma from "../../config/prisma.js";
 
+import { deleteCache } from "../../services/cache.service.js";
+import { CACHE_KEYS } from "../../utils/cache-keys.js";
+
 const googleClientId = process.env.GOOGLE_CLIENT_ID;
 
 if (!googleClientId) {
@@ -92,6 +95,10 @@ export const googleSignup = async (
         createdAt: true,
       },
     });
+
+    // REDIS: Invalidate pending teachers cache
+    // after successful teacher registration.
+    await deleteCache(CACHE_KEYS.TEACHERS.PENDING);
 
     return res.status(201).json({
       success: true,

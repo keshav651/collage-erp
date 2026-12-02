@@ -4,11 +4,13 @@ import bcrypt from "bcryptjs";
 import { randomInt } from "node:crypto";
 
 import {
+  getOrSetCache,
   deleteCache,
   deleteCacheByPrefix,
 } from "../../services/cache.service.js";
 
 import { CACHE_KEYS } from "../../utils/cache-keys.js";
+import { CACHE_TTL } from "../../config/cache.config.js";
 
 
 // ======================================================
@@ -33,22 +35,29 @@ const generateTemporaryPassword = (name: string): string => {
 // ======================================================
 
 export const getPendingTeachers = async () => {
-  return prisma.user.findMany({
-    where: {
-      role: "TEACHER",
-      status: "PENDING",
-    },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      emailVerified: true,
-      createdAt: true,
-    },
-    orderBy: {
-      createdAt: "asc",
-    },
-  });
+  return getOrSetCache(
+    CACHE_KEYS.TEACHERS.PENDING,
+
+    () =>
+      prisma.user.findMany({
+        where: {
+          role: "TEACHER",
+          status: "PENDING",
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          emailVerified: true,
+          createdAt: true,
+        },
+        orderBy: {
+          createdAt: "asc",
+        },
+      }),
+
+    CACHE_TTL.TEACHERS.PENDING
+  );
 };
 
 
@@ -236,8 +245,16 @@ export const approveTeacher = async (
   // REDIS: Invalidate related caches after successful transaction.
   // Branch counter and subject assignments have changed.
   await Promise.all([
-    deleteCache(CACHE_KEYS.BRANCHES.ALL),
-    deleteCacheByPrefix(CACHE_KEYS.SUBJECTS.PREFIX),
+    deleteCache(
+      CACHE_KEYS.BRANCHES.ALL,
+      CACHE_KEYS.TEACHERS.ALL,
+      CACHE_KEYS.TEACHERS.PENDING,
+      CACHE_KEYS.TEACHERS.BY_ID(userId)
+    ),
+
+    deleteCacheByPrefix(
+      CACHE_KEYS.SUBJECTS.PREFIX
+    ),
   ]);
 
   return result;
@@ -250,74 +267,80 @@ export const approveTeacher = async (
 
 // Get all teachers, including active and inactive.
 export const getAllTeachers = async () => {
-  return prisma.teacherProfile.findMany({
-    where: {
-      user: {
-        role: "TEACHER",
-        status: {
-          in: ["ACTIVE", "INACTIVE"],
-        },
-      },
-    },
-    select: {
-      id: true,
-      userId: true,
-      teacherCode: true,
-      name: true,
-      branchId: true,
+  return getOrSetCache(
+    CACHE_KEYS.TEACHERS.ALL,
 
-      user: {
-        select: {
-          email: true,
-          emailVerified: true,
-          status: true,
-        },
-      },
-
-      branch: {
-        select: {
-          name: true,
-          codePrefix: true,
-        },
-      },
-
-      // Fetch the teacher's currently active subject assignments.
-      assignments: {
+    () =>
+      prisma.teacherProfile.findMany({
         where: {
-          active: true,
-        },
-        select: {
-          id: true,
-          subjectId: true,
-          academicYear: true,
-
-          subject: {
-            select: {
-              id: true,
-              name: true,
-              code: true,
-              semesterId: true,
-              branchId: true,
-
-              semester: {
-                select: {
-                  id: true,
-                  number: true,
-                },
-              },
+          user: {
+            role: "TEACHER",
+            status: {
+              in: ["ACTIVE", "INACTIVE"],
             },
           },
         },
-        orderBy: {
-          assignedAt: "desc",
-        },
-      },
-    },
+        select: {
+          id: true,
+          userId: true,
+          teacherCode: true,
+          name: true,
+          branchId: true,
 
-    orderBy: {
-      name: "asc",
-    },
-  });
+          user: {
+            select: {
+              email: true,
+              emailVerified: true,
+              status: true,
+            },
+          },
+
+          branch: {
+            select: {
+              name: true,
+              codePrefix: true,
+            },
+          },
+
+          assignments: {
+            where: {
+              active: true,
+            },
+            select: {
+              id: true,
+              subjectId: true,
+              academicYear: true,
+
+              subject: {
+                select: {
+                  id: true,
+                  name: true,
+                  code: true,
+                  semesterId: true,
+                  branchId: true,
+
+                  semester: {
+                    select: {
+                      id: true,
+                      number: true,
+                    },
+                  },
+                },
+              },
+            },
+            orderBy: {
+              assignedAt: "desc",
+            },
+          },
+        },
+
+        orderBy: {
+          name: "asc",
+        },
+      }),
+
+    CACHE_TTL.TEACHERS.ALL
+  );
 };
 
 
@@ -358,6 +381,12 @@ export const deactivateTeacher = async (
       status: "INACTIVE",
     },
   });
+
+  // REDIS: Invalidate teacher caches
+  await deleteCache(
+    CACHE_KEYS.TEACHERS.ALL,
+    CACHE_KEYS.TEACHERS.BY_ID(userId)
+  );
 
   return {
     userId: teacher.id,
@@ -585,11 +614,11 @@ export const updateTeacher = async (
           ? data.semesterAssignments!
           : hasLegacyAssignmentFields
             ? [
-                {
-                  semesterId: data.semesterId!,
-                  subjectIds: data.subjectIds!,
-                },
-              ]
+              {
+                semesterId: data.semesterId!,
+                subjectIds: data.subjectIds!,
+              },
+            ]
             : [];
 
       // 6. Validate and synchronize each explicitly supplied semester.
@@ -626,18 +655,18 @@ export const updateTeacher = async (
 
             ...(semester.number > 2
               ? {
-                  branchId: finalBranchId,
-                }
+                branchId: finalBranchId,
+              }
               : {
-                  OR: [
-                    {
-                      branchId: finalBranchId,
-                    },
-                    {
-                      branchId: null,
-                    },
-                  ],
-                }),
+                OR: [
+                  {
+                    branchId: finalBranchId,
+                  },
+                  {
+                    branchId: null,
+                  },
+                ],
+              }),
           };
 
           const validSubjects = await tx.subject.findMany({
@@ -667,10 +696,10 @@ export const updateTeacher = async (
 
             ...(subjectIds.length > 0
               ? {
-                  subjectId: {
-                    notIn: subjectIds,
-                  },
-                }
+                subjectId: {
+                  notIn: subjectIds,
+                },
+              }
               : {}),
           },
           data: {
@@ -765,6 +794,12 @@ export const updateTeacher = async (
     }
   );
 
+  // REDIS: Invalidate teacher caches after successful transaction.
+  await deleteCache(
+    CACHE_KEYS.TEACHERS.ALL,
+    CACHE_KEYS.TEACHERS.BY_ID(userId)
+  );
+
   // REDIS: Invalidate subjects cache only when related data
   // may have changed.
   if (
@@ -789,38 +824,45 @@ export const updateTeacher = async (
 export const getTeacherById = async (
   userId: string
 ) => {
-  const teacher = await prisma.user.findFirst({
-    where: {
-      id: userId,
-      role: "TEACHER",
-      teacherProfile: {
-        isNot: null,
-      },
-    },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      role: true,
-      status: true,
+  const teacher = await getOrSetCache(
+    CACHE_KEYS.TEACHERS.BY_ID(userId),
 
-      teacherProfile: {
+    () =>
+      prisma.user.findFirst({
+        where: {
+          id: userId,
+          role: "TEACHER",
+          teacherProfile: {
+            isNot: null,
+          },
+        },
         select: {
-          teacherCode: true,
+          id: true,
           name: true,
-          phone: true,
-          branchId: true,
+          email: true,
+          role: true,
+          status: true,
 
-          branch: {
+          teacherProfile: {
             select: {
-              id: true,
+              teacherCode: true,
               name: true,
+              phone: true,
+              branchId: true,
+
+              branch: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
             },
           },
         },
-      },
-    },
-  });
+      }),
+
+    CACHE_TTL.TEACHERS.BY_ID
+  );
 
   if (!teacher) {
     throw new Error("TEACHER_NOT_FOUND");

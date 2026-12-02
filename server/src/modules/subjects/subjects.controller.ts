@@ -4,6 +4,7 @@ import prisma from "../../config/prisma.js";
 
 import {
   getOrSetCache,
+  deleteCache,
   deleteCacheByPrefix,
 } from "../../services/cache.service.js";
 
@@ -386,10 +387,12 @@ export const updateSubject = async (
       },
     });
 
-    // REDIS: Invalidate subject caches after update
-    await deleteCacheByPrefix(
-      CACHE_KEYS.SUBJECTS.PREFIX,
-    );
+    // REDIS: Invalidate subject and related teacher caches
+// after successful subject update.
+await Promise.all([
+  deleteCacheByPrefix(CACHE_KEYS.SUBJECTS.PREFIX),
+  deleteCache(CACHE_KEYS.TEACHERS.ALL),
+]);
 
     return res.status(200).json({
       message: "Subject updated successfully",
